@@ -42,6 +42,9 @@ def eta(spin):
 def ergosphere(spin,theta):
     return (1+np.sqrt(1-(spin**2)*(np.cos(theta))**2))
 
+def ergosphere_minus(spin,theta):
+    return (1-np.sqrt(1-(spin**2)*(np.cos(theta))**2))
+
 def photon(spin):
     return 2*(1+np.cos(2/3 * np.arccos(-spin)))
 
@@ -125,7 +128,7 @@ class inner_region:
         self.H = 5.5e4 * m * mdot * foo
 
         foo = coefs.B * np.sqrt(coefs.C)* 1/coefs.D * coefs.H * 1/coefs.Q
-        self.Sigma = 35.3 * 1/alpha * 1/mdot * np.power(r,3/2) * foo
+        self.Sigma = 35.3553 * 1/alpha * 1/mdot * np.power(r,3/2) * foo
         
         foo = np.power(coefs.B,2) * 1/coefs.D * np.power(coefs.H,2)*np.power(coefs.Q,-2)
         self.rho = 3.2e-4 * 1/alpha * 1/m * np.power(mdot,-2) * np.power(r,3/2) * foo
@@ -227,8 +230,7 @@ def OmegaK(r,m):
 
 def viscous_heating(r,mdot):
     foo = 3/4*np.pi
-    return foo * np.power(r,-3/2) * mdot
-
+s
 def rad_cooling(r,sigma,mdot,alpha = 0.1):
     kappa = 1
     foo = 8/(np.sqrt(2*np.pi)*kappa)
