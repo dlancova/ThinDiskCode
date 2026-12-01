@@ -318,62 +318,95 @@ def Omega_Kep_GR(r,a,rin=None):
     B = 1. + a*np.power(r,-1.5)
     return np.power(r,-3./2.)/B
 
-## THERMAL EQUILIBRIUM (S-CURVE): Q+ = Q- ON THE SIGMA-T PLANE
-# Local one-zone vertically-averaged model:
-#   P = Prad + Pgas,  H = 2P/(Omega^2 Sigma),  kappa = kappa_es + kappa_ff (Kramers)
-#   Q+ = 3 alpha P H Omega,  Q- = 16 a c T^4 / (3 kappa Sigma)
-# Radii r are in units of r_g = GM/c^2, Omega is Newtonian Keplerian.
+## THERMAL EQUILIBRIUM (S-CURVE): Q+ = Q_rad + Q_adv ON THE SIGMA-T PLANE
+# Local one-zone vertically-averaged model in the Kerr metric:
+#   Omega   = c^3/GM / (r^3/2 + a)                       (GR Keplerian)
+#   Omega_z = Omega * (1 - 4a r^-3/2 + 3a^2 r^-2)^1/2    (vertical epicyclic, sets H)
+#   P = Prad + Pgas,  Pgas = rho k T/(mu m_H),  rho = Sigma/(2H),  H = 2P/(Omega_z^2 Sigma)
+#   kappa = kappa_es + kappa_ff,  kappa_ff = kappa_0 rho T^-7/2 (Kramers)
+#   Q+    = 3 alpha P H Omega              (both faces; = 9/4 nu Sigma Omega^2 with nu = 2/3 alpha cs H)
+#   Q_rad = 16 sigma T^4 / (3 kappa Sigma) (both faces, tau = kappa Sigma / 2)
+#   Q_adv = xi Mdot Pi / (2 pi R^2 Sigma), Pi = 2 H P   (advective cooling, e.g. Abramowicz+88)
+#   Mdot from Q+ = 2 F_NT = 3 G M Mdot / (4 pi R^3) * Q/(B sqrt(C))   (Novikov-Thorne flux)
+# Radii r are in units of r_g = GM/c^2.
 
 k_B = 1.380649e-16       # Boltzmann constant [erg/K]
-m_H = 1.6726219e-24      # hydrogen mass [g] (mean molecular weight = 1)
+m_H = 1.6726219e-24      # hydrogen mass [g]
 a_rad = 7.5657e-15       # radiation constant [erg cm^-3 K^-4]
+sigma_SB = 5.670374e-5   # Stefan-Boltzmann constant [erg cm^-2 s^-1 K^-4]
 kappa_es = 0.34          # electron scattering opacity [cm^2/g]
 kappa_0 = 0.64e23        # Kramers free-free opacity coefficient [cgs]
 
-def total_pressure(Sigma, T, Omega):
-    """Total pressure [dyn/cm^2] from P = Prad + Pgas(H(P)).
-    With H = 2P/(Omega^2 Sigma) this is P^2 - Prad P - k_B Sigma^2 T Omega^2/(2 m_H) = 0,
-    solved exactly (positive root). Vectorized in Sigma and T."""
+def Omega_GR(r, m, a=0.):
+    """Keplerian angular velocity in Kerr [s^-1], r in GM/c^2, m in Msun."""
+    return np.power(c,3)/(G*M_f(m)) / (np.power(r,1.5) + a)
+
+def Omega_z_GR(r, m, a=0.):
+    """Vertical epicyclic frequency in Kerr [s^-1] (sets the vertical gravity)."""
+    return Omega_GR(r, m, a) * np.sqrt(1 - 4*a*np.power(r,-1.5) + 3*a**2/r**2)
+
+def total_pressure(Sigma, T, Omega_z, mu=0.5):
+    """Total pressure [dyn/cm^2] from P = Prad + Sigma k T/(2 H mu m_H) with H = 2P/(Omega_z^2 Sigma):
+    P^2 - Prad P - k_B Sigma^2 T Omega_z^2/(4 mu m_H) = 0, solved exactly (positive root)."""
     Prad = a_rad * T**4 / 3
-    K = k_B * Sigma**2 * T * Omega**2 / (2 * m_H)
+    K = k_B * Sigma**2 * T * Omega_z**2 / (4 * mu * m_H)
     return 0.5 * (Prad + np.sqrt(Prad**2 + 4 * K))
 
-def heating_cooling(Sigma, T, r, m, alpha=0.1):
-    """Viscous heating Q+ and radiative cooling Q- [erg cm^-2 s^-1] at surface density
-    Sigma [g/cm^2], central temperature T [K], radius r [r_g], mass m [Msun]."""
-    Omega = OmegaK(r, m)
-    P = total_pressure(Sigma, T, Omega)
-    H = 2 * P / (Omega**2 * Sigma)
-    kappa = kappa_es + kappa_0 * Sigma * np.power(T, -3.5) / (2 * H)
-    Qp = 3 * alpha * P * H * Omega
-    Qm = 8 * a_rad * c * T**4 / (1.5 * kappa * Sigma)
-    return Qp, Qm
-
-def mdot_from_heating(Qp, r, m, rin=6, edd=True):
-    """Accretion rate of a steady disk releasing Q+ [erg cm^-2 s^-1] at r [r_g]:
-    Q+ = 3 Omega^2 Mdot f(r) / (4 pi),  f(r) = 1 - sqrt(rin/r).
+def mdot_from_heating(Qp, r, m, a=0., rin=0, edd=True):
+    """Accretion rate of a steady Novikov-Thorne disk releasing Q+ [erg cm^-2 s^-1, both faces]
+    at r [GM/c^2]: Q+ = 3 G M Mdot/(4 pi R^3) * Q/(B sqrt(C)). rin=0 means the ISCO.
     Returns Mdot in units of Ledd/c^2 (edd=True, same convention as Mdot_f) or in g/s."""
-    Omega = OmegaK(r, m)
-    f = 1 - np.sqrt(rin / r)
-    Mdot = 4 * np.pi * Qp / (3 * Omega**2 * f)
+    coefs = calculate_kerr_coefficients(a, r, rin)
+    fGR = coefs.Q / (coefs.B * np.sqrt(coefs.C))
+    R = r * G * M_f(m) / c**2
+    Mdot = 4 * np.pi * R**3 * Qp / (3 * G * M_f(m) * fGR)
     return Mdot * c**2 / Ledd_f(m) if edd else Mdot
 
+class disk_column:
+    """One-zone vertical structure and heating/cooling rates [erg cm^-2 s^-1] at surface density
+    Sigma [g/cm^2] and central temperature T [K], at radius r [GM/c^2] around a black hole of
+    mass m [Msun] and spin a. Attributes: P, Prad, Pgas, H, rho, kappa, Qp, Qrad, Qadv, Mdot [g/s]."""
+    def __init__(self, Sigma, T, r, m, alpha=0.1, a=0., mu=0.5, xi=1.5, rin=0):
+        Om, Oz = Omega_GR(r, m, a), Omega_z_GR(r, m, a)
+        self.P = total_pressure(Sigma, T, Oz, mu)
+        self.Prad = a_rad * T**4 / 3
+        self.Pgas = self.P - self.Prad
+        self.H = 2 * self.P / (Oz**2 * Sigma)
+        self.rho = Sigma / (2 * self.H)
+        self.kappa = kappa_es + kappa_0 * self.rho * np.power(T, -3.5)
+        self.Qp = 3 * alpha * self.P * self.H * Om
+        self.Qrad = 16 * sigma_SB * T**4 / (3 * self.kappa * Sigma)
+        self.Mdot = mdot_from_heating(self.Qp, r, m, a, rin, edd=False)
+        R = r * G * M_f(m) / c**2
+        self.Qadv = xi * self.Mdot * 2 * self.H * self.P / (2 * np.pi * R**2 * Sigma)
+
+def heating_cooling(Sigma, T, r, m, alpha=0.1, a=0., mu=0.5, xi=1.5, rin=0):
+    """Q+, Q_rad, Q_adv [erg cm^-2 s^-1] (see disk_column). xi=0 switches advection off."""
+    d = disk_column(Sigma, T, r, m, alpha, a, mu, xi, rin)
+    return d.Qp, d.Qrad, d.Qadv
+
 class scurve:
-    """Thermal-equilibrium (Q+ = Q-) curve at fixed radius.
+    """Thermal-equilibrium curve Q+ = Q_rad + Q_adv at fixed radius r [GM/c^2]
+    (thin-disk S-curve, plus the slim-disk branch when advection is on).
 
-    Roots are found by bracketing + Brent's method in two sweeps: Sigma at each T on a
-    log grid, and T at each Sigma on a log grid (the latter resolves the nearly
-    isothermal radiation-pressure branch). Since Sigma(T) is single-valued while
-    T(Sigma) folds, sorting all points by T orders them along the S-shape.
+    Parameters: m [Msun], alpha, a (spin), mu (mean molecular weight), xi (advection
+    coefficient; xi=0 or advection=False gives the radiative-only S-curve), rin (0 = ISCO).
 
-    Attributes: T [K], Sigma [g/cm^2], Qp [erg cm^-2 s^-1], mdot (Ledd/c^2), Mdot [g/s].
-    Temperatures without a solution in [Sigma_min, Sigma_max] are dropped.
+    Roots are found by bracketing + Brent's method in two sweeps (Sigma at each T, and T at
+    each Sigma, on log grids). Mdot increases monotonically along the curve, so the points
+    are ordered by Mdot.
+
+    Attributes: T [K], Sigma [g/cm^2], mdot (Ledd/c^2), Mdot [g/s], H_R (H/R),
+    Qp, Qrad, Qadv [erg cm^-2 s^-1].
     """
-    def __init__(self, r, m, alpha=0.1, T_min=1e5, T_max=1e9, nT=300,
-                 Sigma_min=1e-2, Sigma_max=1e8, nSigma=400, rin=6):
+    def __init__(self, r, m, alpha=0.1, a=0., mu=0.5, xi=1.5, advection=True,
+                 T_min=1e5, T_max=1e10, nT=300, Sigma_min=1e-2, Sigma_max=1e8, nSigma=400, rin=0):
         from scipy.optimize import brentq
-        self.r, self.m, self.alpha, self.rin = r, m, alpha, rin
-        g = lambda S, T: np.log(np.divide(*heating_cooling(S, T, r, m, alpha)))
+        xi = xi if advection else 0.
+        self.r, self.m, self.alpha, self.a, self.mu, self.xi, self.rin = r, m, alpha, a, mu, xi, rin
+        def g(S, T):
+            qp, qr, qa = heating_cooling(S, T, r, m, alpha, a, mu, xi, rin)
+            return np.log(qp / (qr + qa))
         Ts = np.logspace(np.log10(T_min), np.log10(T_max), nT)
         Sgrid = np.logspace(np.log10(Sigma_min), np.log10(Sigma_max), nSigma)
         Tout, Sout = [], []
@@ -388,13 +421,14 @@ class scurve:
                     Sout.append(y0 if fixed_is_T else x)
         sweep(Ts, Sgrid, True)
         sweep(Sgrid, Ts, False)
-        order = np.argsort(Tout)
-        Tout, Sout = np.array(Tout)[order], np.array(Sout)[order]
-        self.T = Tout
-        self.Sigma = Sout
-        self.Qp = heating_cooling(self.Sigma, self.T, r, m, alpha)[0]
-        self.mdot = mdot_from_heating(self.Qp, r, m, rin, edd=True)
-        self.Mdot = mdot_from_heating(self.Qp, r, m, rin, edd=False)
+        T_, S_ = np.array(Tout), np.array(Sout)
+        d = disk_column(S_, T_, r, m, alpha, a, mu, xi, rin)
+        order = np.argsort(d.Mdot)
+        self.T, self.Sigma = T_[order], S_[order]
+        self.Qp, self.Qrad, self.Qadv = d.Qp[order], d.Qrad[order], d.Qadv[order]
+        self.Mdot = d.Mdot[order]
+        self.mdot = self.Mdot * c**2 / Ledd_f(m)
+        self.H_R = d.H[order] / (r * G * M_f(m) / c**2)
 
     def plot(self, y='T', ax=None, edd=True, **kwargs):
         """Plot the curve as Sigma-T (y='T') or Sigma-Mdot (y='mdot').
